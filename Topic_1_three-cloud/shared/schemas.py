@@ -7,7 +7,7 @@ mirrors) these schemas so that the payloads it sends match what FastAPI expects.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -44,16 +44,25 @@ class TrainRequest(BaseModel):
     """Request body for POST /train."""
 
     dataset_id: int
-    lr: float = Field(0.01, gt=0.0, description="Learning rate for gradient descent.")
-    batch_size: int = Field(32, ge=1)
+    # Bounds are deliberate: lr > 0 is required for descent, and lr <= 10 still
+    # lets the UI demonstrate divergence (e.g. 1.5) without accepting absurd values.
+    lr: float = Field(
+        0.01, gt=0.0, le=10.0, description="Learning rate for gradient descent."
+    )
+    batch_size: int = Field(32, ge=1, le=100_000)
     epochs: int = Field(100, ge=1, le=5000)
-    test_size: float = Field(0.2, gt=0.0, lt=1.0, description="Held-out fraction.")
+    test_size: float = Field(
+        0.2, ge=0.05, le=0.5, description="Held-out fraction (5%-50%)."
+    )
 
 
 class Metrics(BaseModel):
-    mse: float
-    mae: float
-    r2: float
+    """Held-out metrics. All three are ``None`` when the run diverged: a model
+    whose weights are NaN/inf has no meaningful error to report."""
+
+    mse: Optional[float] = None
+    mae: Optional[float] = None
+    r2: Optional[float] = None
 
 
 class Run(BaseModel):
@@ -64,17 +73,25 @@ class Run(BaseModel):
     lr: float
     batch_size: int
     epochs: int
-    mse: float
-    mae: float
-    r2: float
+    mse: Optional[float] = None
+    mae: Optional[float] = None
+    r2: Optional[float] = None
     weights_json: dict
+    status: str = "converged"
+    loss_history: Optional[List[float]] = None
     created_at: datetime
 
 
 class TrainResponse(BaseModel):
     run_id: int
+    status: str = Field(..., description="'converged' or 'diverged'.")
     metrics: Metrics
-    weights: dict = Field(..., description="Fitted {'slope': .., 'intercept': ..}.")
+    weights: dict = Field(
+        ..., description="Fitted {'slope': .., 'intercept': ..}; empty if diverged."
+    )
+    loss_history: List[float] = Field(
+        ..., description="Per-epoch training MSE (stops early if the run diverged)."
+    )
 
 
 # ---------------------------------------------------------------------------
