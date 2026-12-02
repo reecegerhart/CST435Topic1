@@ -92,11 +92,18 @@ def insert_run(
     lr: float,
     batch_size: int,
     epochs: int,
-    mse: float,
-    mae: float,
-    r2: float,
+    mse: Optional[float],
+    mae: Optional[float],
+    r2: Optional[float],
     weights_json: dict,
+    status: str = "converged",
+    loss_history: Optional[List[float]] = None,
 ) -> dict:
+    """Persist one training run.
+
+    Requires migration 002 (nullable metrics + ``status`` + ``loss_history``).
+    Metrics are ``None`` (SQL NULL) for a diverged run.
+    """
     resp = (
         get_client()
         .table("runs")
@@ -110,6 +117,8 @@ def insert_run(
                 "mae": mae,
                 "r2": r2,
                 "weights_json": weights_json,
+                "status": status,
+                "loss_history": loss_history,
             }
         )
         .execute()
