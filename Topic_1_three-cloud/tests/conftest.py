@@ -40,7 +40,10 @@ def client(monkeypatch):
     def get_dataset(dataset_id):
         return store["datasets"].get(dataset_id)
 
-    def insert_run(dataset_id, lr, batch_size, epochs, mse, mae, r2, weights_json):
+    def insert_run(
+        dataset_id, lr, batch_size, epochs, mse, mae, r2, weights_json,
+        status="converged", loss_history=None,
+    ):
         counters["runs"] += 1
         row = {
             "id": counters["runs"],
@@ -52,6 +55,8 @@ def client(monkeypatch):
             "mae": mae,
             "r2": r2,
             "weights_json": weights_json,
+            "status": status,
+            "loss_history": loss_history,
             "created_at": "2026-01-01T00:00:00+00:00",
         }
         store["runs"][row["id"]] = row
