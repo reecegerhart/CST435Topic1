@@ -18,6 +18,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from api import db
+from api.training import DIVERGED
 from api.training import predict as run_predict
 from api.training import train_linear_regression
 from shared.data import generate_linear
@@ -40,11 +41,17 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# The UI lives on a different origin (Streamlit Cloud), so CORS must allow it.
-# "*" is fine for a teaching demo; tighten to your Streamlit URL in production.
+# The UI lives on a different origin (Streamlit Cloud). Set ALLOWED_ORIGINS in
+# the Render dashboard / render.yaml to a comma-separated list of origins (the
+# Streamlit app URL). The default only allows local development.
+_origins = [
+    o.strip()
+    for o in os.environ.get("ALLOWED_ORIGINS", "http://localhost:8501").split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.environ.get("ALLOWED_ORIGINS", "*").split(","),
+    allow_origins=_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -71,6 +78,11 @@ def _project_ref() -> str | None:
     return None
 
 
+def _to_run(row: dict) -> Run:
+    """Build a ``Run`` from a DB row, tolerating columns a row may not have."""
+    return Run(**{k: row[k] for k in Run.model_fields if k in row})
+
+
 # ---------------------------------------------------------------------------
 # datasets
 # ---------------------------------------------------------------------------
@@ -89,19 +101,27 @@ def create_dataset(req: DatasetCreate) -> Dataset:
 # ---------------------------------------------------------------------------
 @app.post("/train", response_model=TrainResponse, tags=["training"])
 def train(req: TrainRequest) -> TrainResponse:
-    """Read a dataset from Supabase, train, write the run row, return metrics."""
+    """Read a dataset from Supabase, train, write the run row, return metrics.
+
+    A diverged run is still persisted (status='diverged', metrics NULL) so it
+    shows up in Run History; the response says so instead of faking numbers.
+    """
     dataset = db.get_dataset(req.dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="dataset_id not found")
 
-    metrics, weights, _loss = train_linear_regression(
-        dataset["xs"],
-        dataset["ys"],
-        lr=req.lr,
-        batch_size=req.batch_size,
-        epochs=req.epochs,
-        test_size=req.test_size,
-    )
+    try:
+        metrics, weights, loss_history, status = train_linear_regression(
+            dataset["xs"],
+            dataset["ys"],
+            lr=req.lr,
+            batch_size=req.batch_size,
+            epochs=req.epochs,
+            test_size=req.test_size,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     run = db.insert_run(
         dataset_id=req.dataset_id,
         lr=req.lr,
@@ -111,8 +131,16 @@ def train(req: TrainRequest) -> TrainResponse:
         mae=metrics["mae"],
         r2=metrics["r2"],
         weights_json=weights,
+        status=status,
+        loss_history=loss_history,
     )
-    return TrainResponse(run_id=run["id"], metrics=Metrics(**metrics), weights=weights)
+    return TrainResponse(
+        run_id=run["id"],
+        status=status,
+        metrics=Metrics(**metrics),
+        weights=weights,
+        loss_history=loss_history,
+    )
 
 
 @app.get("/runs/{run_id}", response_model=Run, tags=["training"])
@@ -120,14 +148,14 @@ def get_run(run_id: int) -> Run:
     row = db.get_run(run_id)
     if row is None:
         raise HTTPException(status_code=404, detail="run_id not found")
-    return Run(**{k: row[k] for k in Run.model_fields})
+    return _to_run(row)
 
 
 @app.get("/runs", response_model=list[Run], tags=["training"])
 def list_runs() -> list[Run]:
     """Return the latest 50 runs from Supabase."""
     rows = db.latest_runs(limit=50)
-    return [Run(**{k: r[k] for k in Run.model_fields}) for r in rows]
+    return [_to_run(r) for r in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +167,11 @@ def predict(req: PredictRequest) -> PredictResponse:
     run = db.get_run(req.run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="run_id not found")
+    if run.get("status") == DIVERGED or not run.get("weights_json"):
+        raise HTTPException(
+            status_code=409,
+            detail="run diverged and has no usable weights; train with a smaller lr",
+        )
     yhat = run_predict(run["weights_json"], req.x)
     db.insert_prediction(req.run_id, req.x, yhat)
     return PredictResponse(run_id=req.run_id, x=req.x, yhat=yhat)
