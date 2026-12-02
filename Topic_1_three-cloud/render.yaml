@@ -17,5 +17,6 @@ services:
         sync: false
       - key: SUPABASE_SERVICE_KEY
         sync: false
+      # Only the Streamlit app origin may call the API from a browser.
       - key: ALLOWED_ORIGINS
-        value: "*"
+        value: "https://cst435topic1-3gxcnfplqnumgopreogutc.streamlit.app"
