@@ -11,9 +11,10 @@ from api.training import train_linear_regression
 
 def test_slope_recovery_unit():
     xs, ys = generate_linear(slope=3.0, intercept=-2.0, noise=0.5, n_points=1000)
-    metrics, weights, loss = train_linear_regression(
+    metrics, weights, loss, status = train_linear_regression(
         xs, ys, lr=0.01, batch_size=64, epochs=300
     )
+    assert status == "converged"
     assert abs(weights["slope"] - 3.0) < 0.2
     assert abs(weights["intercept"] - (-2.0)) < 0.3
     assert metrics["r2"] > 0.9
